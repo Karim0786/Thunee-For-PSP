@@ -14,170 +14,163 @@ struct Card { int suit; int rank; };
 const char* suits[] = {"Hearts", "Diamonds", "Clubs", "Spades"};
 const char* ranks[] = {"J", "9", "A", "10", "K", "Q"};
 Card hands[4][6];
-int handCount[4];
-int selected = 0;
-int screen = 0;
+int handCount[4] = {0, 0, 0, 0};
+int selected = 0, screen = 0;
 unsigned int previous = 0;
 int trumpSuit = 0;
-int tricks[2] = {0, 0};
-int points[2] = {0, 0};
-char statusLine[100] = "Press CROSS to deal and start.";
+int tricks[2] = {0, 0}, points[2] = {0, 0};
+int leader = 0, turn = 0, cardsPlayed = 0, trickPoints = 0;
+Card trickCards[4];
+char statusLine[120] = "Press CROSS to deal and start.";
 
 bool pressed(unsigned int now, unsigned int key) {
     return (now & key) && !(previous & key);
 }
+int teamOf(int player) { return player % 2 == 0 ? 0 : 1; }
+
+void sortHand(int player) {
+    for (int i = 0; i < handCount[player]; ++i)
+        for (int j = i + 1; j < handCount[player]; ++j)
+            if (hands[player][j].suit < hands[player][i].suit ||
+                (hands[player][j].suit == hands[player][i].suit && hands[player][j].rank < hands[player][i].rank)) {
+                Card t = hands[player][i]; hands[player][i] = hands[player][j]; hands[player][j] = t;
+            }
+}
+
 void dealCards() {
-    Card deck[24];
-    int n = 0;
+    Card deck[24]; int n = 0;
     for (int s = 0; s < 4; ++s)
-        for (int r = 0; r < 6; ++r)
-            deck[n++] = Card{s, r};
-
+        for (int r = 0; r < 6; ++r) deck[n++] = Card{s, r};
     for (int i = 23; i > 0; --i) {
-        int j = rand() % (i + 1);
-        Card t = deck[i]; deck[i] = deck[j]; deck[j] = t;
+        int j = rand() % (i + 1); Card t = deck[i]; deck[i] = deck[j]; deck[j] = t;
     }
-
     for (int p = 0; p < 4; ++p) handCount[p] = 0;
     n = 0;
-    // Traditional 4-then-2 dealing, clockwise.
     for (int round = 0; round < 2; ++round) {
-        const int amount = (round == 0) ? 4 : 2;
+        const int amount = round == 0 ? 4 : 2;
         for (int card = 0; card < amount; ++card)
-            for (int p = 0; p < 4; ++p)
-                hands[p][handCount[p]++] = deck[n++];
+            for (int p = 0; p < 4; ++p) hands[p][handCount[p]++] = deck[n++];
     }
-
-    for (int p = 0; p < 4; ++p)
-        for (int i = 0; i < 6; ++i)
-            for (int j = i + 1; j < 6; ++j)
-                if (hands[p][j].suit < hands[p][i].suit) {
-                    Card t = hands[p][i]; hands[p][i] = hands[p][j]; hands[p][j] = t;
-                }
-
-    selected = 0;
-    trumpSuit = rand() % 4;
+    for (int p = 0; p < 4; ++p) sortHand(p);
+    selected = 0; trumpSuit = rand() % 4;
     tricks[0] = tricks[1] = points[0] = points[1] = 0;
+    leader = turn = 0; cardsPlayed = trickPoints = 0;
     screen = 1;
-    std::snprintf(statusLine, sizeof(statusLine), "Trump is %s. Select a card.", suits[trumpSuit]);
+    std::snprintf(statusLine, sizeof(statusLine), "Trump: %s. You lead this hand.", suits[trumpSuit]);
 }
+
 int cardPoints(int rank) {
-    // Thunee card-point values.
     const int values[6] = {30, 20, 11, 10, 3, 2};
     return values[rank];
 }
 int cardStrength(const Card& c, int leadSuit) {
-    // J > 9 > A > 10 > K > Q; trump outranks the led suit.
     const int order[6] = {6, 5, 4, 3, 2, 1};
     if (c.suit == trumpSuit) return 100 + order[c.rank];
     if (c.suit == leadSuit) return order[c.rank];
     return 0;
 }
-void removeCard(int p, int i) {
-    for (int j = i; j + 1 < handCount[p]; ++j) hands[p][j] = hands[p][j + 1];
-    --handCount[p];
+void removeCard(int player, int index) {
+    for (int j = index; j + 1 < handCount[player]; ++j) hands[player][j] = hands[player][j + 1];
+    --handCount[player];
+    if (handCount[0] == 0) selected = 0;
+    else if (player == 0 && selected >= handCount[0]) selected = handCount[0] - 1;
 }
-int aiChoice(int p, int leadSuit) {
+bool canFollowSuit(int player, int leadSuit) {
+    for (int i = 0; i < handCount[player]; ++i)
+        if (hands[player][i].suit == leadSuit) return true;
+    return false;
+}
+int aiChoice(int player, int leadSuit) {
     int choice = -1;
-    bool canFollow = false;
-    for (int i = 0; i < handCount[p]; ++i)
-        if (hands[p][i].suit == leadSuit) canFollow = true;
-
-    for (int i = 0; i < handCount[p]; ++i) {
-        if (canFollow && hands[p][i].suit != leadSuit) continue;
-        if (choice < 0 || cardStrength(hands[p][i], leadSuit) <
-                          cardStrength(hands[p][choice], leadSuit))
-            choice = i;
+    bool mustFollow = cardsPlayed > 0 && canFollowSuit(player, leadSuit);
+    for (int i = 0; i < handCount[player]; ++i) {
+        if (mustFollow && hands[player][i].suit != leadSuit) continue;
+        if (choice < 0 || cardStrength(hands[player][i], leadSuit) < cardStrength(hands[player][choice], leadSuit)) choice = i;
     }
     return choice < 0 ? 0 : choice;
 }
-void playTrick() {
-    Card played[4];
-    int leader = 0; // This starter edition begins each trick with the human.
-    int leadSuit = hands[0][selected].suit;
-    int winnerOffset = 0;
-    played[0] = hands[0][selected];
-    int trickPoints = cardPoints(played[0].rank);
-    removeCard(0, selected);
+int currentLeadSuit() { return trickCards[0].suit; }
 
-    for (int turn = 1; turn < 4; ++turn) {
-        int p = turn;
-        int idx = aiChoice(p, leadSuit);
-        played[turn] = hands[p][idx];
-        trickPoints += cardPoints(played[turn].rank);
-        removeCard(p, idx);
+void playCard(int player, int index) {
+    if (index < 0 || index >= handCount[player]) return;
+    if (cardsPlayed > 0 && canFollowSuit(player, currentLeadSuit()) && hands[player][index].suit != currentLeadSuit()) {
+        std::snprintf(statusLine, sizeof(statusLine), "You must follow %s.", suits[currentLeadSuit()]);
+        return;
     }
+    Card chosen = hands[player][index];
+    trickCards[cardsPlayed] = chosen;
+    trickPoints += cardPoints(chosen.rank);
+    removeCard(player, index);
+    ++cardsPlayed;
+    if (cardsPlayed < 4) { turn = (player + 1) % 4; return; }
 
-    int best = cardStrength(played[0], leadSuit);
+    int leadSuit = trickCards[0].suit, winningOffset = 0;
+    int best = cardStrength(trickCards[0], leadSuit);
     for (int i = 1; i < 4; ++i) {
-        int value = cardStrength(played[i], leadSuit);
-        if (value > best) { best = value; winnerOffset = i; }
+        int value = cardStrength(trickCards[i], leadSuit);
+        if (value > best) { best = value; winningOffset = i; }
     }
-
-    int team = (winnerOffset % 2 == 0) ? 0 : 1;
-    tricks[team]++;
-    points[team] += trickPoints;
-    if (handCount[0] == 0) points[team] += 10;
-
-    selected = 0;
-    std::snprintf(statusLine, sizeof(statusLine),
-                  "%s won the trick. Trick points: %d.",
-                  team == 0 ? "Your team" : "Opponents", trickPoints);
+    int winner = (leader + winningOffset) % 4;
+    int winningTeam = teamOf(winner);
+    ++tricks[winningTeam]; points[winningTeam] += trickPoints;
+    if (handCount[0] == 0) points[winningTeam] += 10;
+    std::snprintf(statusLine, sizeof(statusLine), "Player %d won. %d trick points%s", winner + 1, trickPoints,
+                  handCount[0] == 0 ? " (+10 last trick)." : ".");
+    leader = turn = winner;
+    cardsPlayed = trickPoints = 0;
     if (handCount[0] == 0) screen = 2;
+}
+
+void processComputerTurns() {
+    while (screen == 1 && cardsPlayed < 4 && turn != 0) {
+        int leadSuit = cardsPlayed == 0 ? -1 : currentLeadSuit();
+        int index = aiChoice(turn, leadSuit);
+        playCard(turn, index);
+    }
 }
 void drawMenu() {
     pspDebugScreenClear();
-    std::printf("\n\n              THUNEE FOR PSP\n");
-    std::printf("       South African card game - C++ edition\n\n\n");
-    std::printf("              CROSS    New hand\n");
-    std::printf("              TRIANGLE Instructions\n");
-    std::printf("              CIRCLE   Exit\n");
+    std::printf("\n\n              THUNEE FOR PSP\n       South African card game - C++ edition\n\n\n");
+    std::printf("              CROSS    New hand\n              TRIANGLE Instructions\n              CIRCLE   Exit\n");
 }
 void drawGame() {
     pspDebugScreenClear();
     std::printf(" THUNEE                         TRUMP: %s\n\n", suits[trumpSuit]);
     std::printf(" Your team tricks: %d    Opponents: %d\n", tricks[0], tricks[1]);
     std::printf(" Your team points: %d   Opponents: %d\n\n", points[0], points[1]);
-    std::printf(" OPPONENTS: 3 computer players\n\n");
-    std::printf(" YOUR CARDS\n\n");
+    std::printf(" PLAYERS: You (1), Partner (3), Opponents (2 & 4)\n");
+    std::printf(" Trick leader: Player %d\n\n CARDS PLAYED THIS TRICK\n", leader + 1);
+    for (int offset = 0; offset < cardsPlayed; ++offset) {
+        int player = (leader + offset) % 4; Card c = trickCards[offset];
+        std::printf(" Player %d: %s of %s\n", player + 1, ranks[c.rank], suits[c.suit]);
+    }
+    if (cardsPlayed == 0) std::printf(" (none yet)\n");
+    std::printf("\n YOUR CARDS\n");
     for (int i = 0; i < handCount[0]; ++i) {
-        if (i == selected) pspDebugScreenSetTextColor(0xFF00FFFF);
-        else pspDebugScreenSetTextColor(0xFFFFFFFF);
-        std::printf("%s%d. %s of %s\n", i == selected ? ">" : " ",
-                    i + 1, ranks[hands[0][i].rank], suits[hands[0][i].suit]);
+        pspDebugScreenSetTextColor(i == selected ? 0xFF00FFFF : 0xFFFFFFFF);
+        std::printf("%s%d. %s of %s\n", i == selected ? ">" : " ", i + 1, ranks[hands[0][i].rank], suits[hands[0][i].suit]);
     }
     pspDebugScreenSetTextColor(0xFFFFFFFF);
-    std::printf("\n%s\n\n", statusLine);
-    std::printf(" LEFT/RIGHT Select   CROSS Play   CIRCLE Menu\n");
+    std::printf("\n%s\n", statusLine);
+    std::printf(turn == 0 ? " LEFT/RIGHT Select   CROSS Play   CIRCLE Menu\n" : " Computers are playing...\n");
 }
 void drawHelp() {
     pspDebugScreenClear();
     std::printf("\n                 INSTRUCTIONS\n\n");
-    std::printf("24 cards: J, 9, A, 10, K, Q in four suits.\n");
-    std::printf("Six cards per player, dealt four then two.\n");
-    std::printf("You partner with player 2; players 1 and 3\n");
-    std::printf("are the opposing team.\n\n");
-    std::printf("Follow the led suit when possible. Trump beats\n");
-    std::printf("other suits. Card points: J=30, 9=20, A=11,\n");
-    std::printf("10=10, K=3, Q=2. Last trick adds 10.\n\n");
-    std::printf("This is an early playable framework: bidding,\n");
-    std::printf("Jodi/Thunee calls and full turn order remain\n");
-    std::printf("to be implemented in the next development pass.\n\n");
-    std::printf("CIRCLE - Back");
+    std::printf("24 cards: J, 9, A, 10, K, Q in four suits.\nSix cards per player, dealt four then two.\n");
+    std::printf("You and player 3 are partners; players 2 and 4\nare the opposing team.\n\n");
+    std::printf("Follow suit when possible. Trump beats other\nsuits. Rank: J, 9, A, 10, K, Q.\n");
+    std::printf("Card points: J=30, 9=20, A=11, 10=10, K=3, Q=2.\nThe last trick adds 10 points.\n\n");
+    std::printf("The trick winner leads the next trick.\nBidding and special calls are not implemented yet.\n\nCIRCLE - Back");
 }
 }
 
 int main() {
     std::srand(static_cast<unsigned int>(std::time(0)));
-    pspDebugScreenInit();
-    sceCtrlSetSamplingCycle(0);
-    sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
+    pspDebugScreenInit(); sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
     SceCtrlData pad;
-
     while (true) {
-        sceCtrlReadBufferPositive(&pad, 1);
-        unsigned int b = pad.Buttons;
-
+        sceCtrlReadBufferPositive(&pad, 1); unsigned int b = pad.Buttons;
         if (screen == 0) {
             if (pressed(b, PSP_CTRL_CROSS)) dealCards();
             if (pressed(b, PSP_CTRL_TRIANGLE)) screen = 3;
@@ -188,12 +181,12 @@ int main() {
             drawHelp();
         } else if (screen == 1) {
             if (pressed(b, PSP_CTRL_CIRCLE)) screen = 0;
-            if (handCount[0] > 0 && pressed(b, PSP_CTRL_LEFT))
-                selected = (selected + handCount[0] - 1) % handCount[0];
-            if (handCount[0] > 0 && pressed(b, PSP_CTRL_RIGHT))
-                selected = (selected + 1) % handCount[0];
-            if (handCount[0] > 0 && pressed(b, PSP_CTRL_CROSS)) playTrick();
-            drawGame();
+            if (turn == 0 && handCount[0] > 0) {
+                if (pressed(b, PSP_CTRL_LEFT)) selected = (selected + handCount[0] - 1) % handCount[0];
+                if (pressed(b, PSP_CTRL_RIGHT)) selected = (selected + 1) % handCount[0];
+                if (pressed(b, PSP_CTRL_CROSS)) playCard(0, selected);
+            }
+            processComputerTurns(); drawGame();
         } else if (screen == 2) {
             pspDebugScreenClear();
             std::printf("\n                 HAND COMPLETE\n\n");
@@ -203,11 +196,7 @@ int main() {
             if (pressed(b, PSP_CTRL_CROSS)) dealCards();
             if (pressed(b, PSP_CTRL_CIRCLE)) screen = 0;
         }
-
-        previous = b;
-        sceDisplayWaitVblankStart();
+        previous = b; sceDisplayWaitVblankStart();
     }
-
-    sceKernelExitGame();
-    return 0;
+    sceKernelExitGame(); return 0;
 }
